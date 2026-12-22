@@ -51,7 +51,7 @@ class MainActivity : AppCompatActivity() {
         private const val TARGET_URL = "https://llsshh.com/ddsm/"
     }
 
-    private lateinit var webView: WebView
+    private lateinit var webView: MapWebView
     private lateinit var progressBar: ProgressBar
     private lateinit var nativeMap: NativeMapController
     private val geocoderPool = Executors.newFixedThreadPool(2)
