@@ -57,7 +57,7 @@ class MainActivity : AppCompatActivity() {
     private val geocoderPool = Executors.newFixedThreadPool(2)
     private var pageGeneration = 0
     private val smsPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        Toast.makeText(this, if (granted) "배송완료 자동 문자 사용 가능" else "문자 권한 미허용 · 직접 발송 가능", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, if (granted) "배송완료 문자 직접 발송 가능" else "문자 권한 미허용 · 직접 발송 가능", Toast.LENGTH_SHORT).show()
     }
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -234,8 +234,13 @@ class MainActivity : AppCompatActivity() {
                         if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED)
                             smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
                     }
+                    "smsCapabilities" -> respond(JSONObject().put("compose", true).put("sendStatus", true))
                     "smsSend" -> respond(JSONObject().put("status", DeliverySms.send(this,
                         req.optString("date"), req.optString("waybill"), req.optString("phone"))))
+                    "smsStatus" -> respond(JSONObject().put("status", DeliverySms.status(this,
+                        req.optString("date"), req.optString("waybill"))))
+                    "smsCompose" -> respond(JSONObject().put("status", DeliveryMessageComposer.open(this,
+                        req.optString("phone"), req.optString("body"), req.optString("photo"))))
                     "geocode" -> {
                         val query = req.optString("query").trim().take(250)
                         if (query.length < 4) { respond(JSONObject().put("addresses", JSONArray())); return@addWebMessageListener }

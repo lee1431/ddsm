@@ -20,19 +20,29 @@ internal object DeliverySms {
     const val MESSAGE = "안녕하세요. 택배 배송기사입니다. 금일 물품 배송을 완료하였습니다. 감사합니다."
     private val lock = Any()
 
-    fun send(context: Context, date: String, waybill: String, rawPhone: String): String = synchronized(lock) {
+    private fun keyFor(date: String, waybill: String): String? {
         if (!date.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) ||
-            !waybill.matches(Regex("[A-Za-z0-9-]{4,100}"))) return@synchronized "invalid"
-        val phone = rawPhone.trim().replace(Regex("[\\s().-]"), "")
-        // Do not auto-text landlines, short codes, multiple/ambiguous or masked numbers.
-        val normalized = if (phone.startsWith("+82")) "0" + phone.substring(3) else phone
-        if (!normalized.matches(Regex("01[016789]\\d{7,8}"))) return@synchronized "invalid"
+            !waybill.matches(Regex("[A-Za-z0-9-]{4,100}"))) return null
+        val master = if (waybill.matches(Regex("\\d{16}"))) waybill.take(13) else waybill
+        return MessageDigest.getInstance("SHA-256").digest("$date:$master".toByteArray())
+            .joinToString("") { "%02x".format(it) }
+    }
+
+    fun status(context: Context, date: String, waybill: String): String {
+        val key = keyFor(date, waybill) ?: return "invalid"
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(key, "not_found") ?: "not_found"
+    }
+
+    fun send(context: Context, date: String, waybill: String, rawPhone: String): String = synchronized(lock) {
+        val key = keyFor(date, waybill) ?: return@synchronized "invalid"
+        // Match the web's single Korean mobile-number validation.
+        val phone = rawPhone.trim()
+        if (!phone.matches(Regex("(?:010|\\+82[ .-]?10)[ .-]?\\d{4}[ .-]?\\d{4}"))) return@synchronized "invalid"
+        val digits = phone.replace(Regex("[ .-]"), "")
+        val normalized = if (digits.startsWith("+82")) "0" + digits.substring(3) else digits
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS)
             != PackageManager.PERMISSION_GRANTED) return@synchronized "permission"
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val master = if (waybill.matches(Regex("\\d{16}"))) waybill.take(13) else waybill
-        val key = MessageDigest.getInstance("SHA-256").digest("$date:$master".toByteArray())
-            .joinToString("") { "%02x".format(it) }
         if (prefs.contains(key)) return@synchronized if (prefs.getString(key, "") == "failed") "previous_failed" else "duplicate"
         val subscription = try { SubscriptionManager.getDefaultSmsSubscriptionId() } catch (_: Exception) { -1 }
         if (subscription < 0) return@synchronized "no_sim"
