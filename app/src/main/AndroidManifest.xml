@@ -10,7 +10,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -38,6 +37,10 @@
             <data android:mimeType="image/jpeg" />
         </intent>
         <intent>
+            <action android:name="android.intent.action.SEND_MULTIPLE" />
+            <data android:mimeType="image/jpeg" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.DIAL" />
             <data android:scheme="tel" />
         </intent>
@@ -55,7 +58,6 @@
         android:usesCleartextTraffic="true">
 
         <meta-data android:name="com.naver.maps.map.NCP_KEY_ID" android:value="${naverMapKeyId}" />
-        <receiver android:name=".DeliverySmsReceiver" android:exported="false" />
 
         <activity
             android:name=".MainActivity"

@@ -11,8 +11,8 @@ android {
         applicationId = "com.llsshh.ddsm"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
         manifestPlaceholders["naverMapKeyId"] = providers.gradleProperty("NAVER_MAP_KEY_ID").orElse("wwowrt4n6u").get()
     }
 

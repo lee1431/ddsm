@@ -1,4 +1,4 @@
-# DDSM Android 1.2 — native maps, delivery SMS and photo MMS composer
+# DDSM Android 1.3 — native maps and one-button photo MMS composer
 
 This update requires **both** the Android repository and the matching web changes in
 `lee1431/stance/ddsm`. Deploy the web changes first; regular browsers and old APKs
@@ -19,33 +19,31 @@ keep the existing browser map and manual SMS behavior. No server API change is r
   long press assigns a location and tapping a marker opens the order/edit/route/
   completion menu. Native camera preview is used in address editing too.
 
-## SMS and photo MMS
-- The driver decides for each completed delivery. Saving delivery proof never sends
-  a message by itself. The web accepts a single 010 mobile number only.
-- “문자만 바로 발송 (SMS)” sends only the fixed delivery text via the driver's SIM.
-  Grant SMS permission and configure the default SMS SIM for this action.
-- “배송 사진 첨부하여 문자 앱 열기” uses the system's default SMS/MMS application,
-  with a bounded JPEG from the saved delivery proof and a temporary FileProvider
-  read grant. It does not send the message. The recipient and text extras depend
-  on the receiving app; confirm recipient, text and attachment before pressing Send.
-  Direct text permission is not necessary for this composer.
-- A date + waybill hash is stored locally before direct submission to prevent
-  duplicate sends. The web reads the modem callback status when supported. A
-  successful callback is not proof of recipient delivery. Never auto-retry an
-  uncertain or failed send. This deduplication is device-local.
-- The trusted DDSM top-level HTTPS origin is the only source of the native
-  messages. No client secret or server-side SMS account is required.
-- Older APKs continue to use the text composer and manual attachment fallback.
-  The photo handoff requires the 1.2.0 APK. SMS/MMS rates depend on the carrier.
+## One-button photo MMS
+- Saving delivery proof never sends a message. The driver decides per delivery.
+  The web validates one 010 mobile number before opening the composer.
+- The completion dialog has one action to open the default SMS/MMS app, plus a
+  close action. The delivery photo is attached; an optional receipt is included
+  as a second image. Existing completion evidence can also be reopened from the
+  server; a failed receipt lookup is not treated as an absent receipt.
+- One image uses ACTION_SEND; two images use ACTION_SEND_MULTIPLE with two
+  FileProvider URI read grants. Delivery JPEGs are bounded to 300 KiB and
+  receipt JPEGs to 600 KiB. No generic app chooser or direct message delivery.
+- The driver must confirm the recipient, text and image(s) in the messaging app
+  and press Send. Receiving apps may ignore some extras or limit MMS size.
+- Direct SMS UI, permissions and receiver are no longer enabled in 1.3.
+  Only the trusted DDSM top-level HTTPS origin may request the native composer.
+- Older APKs retain the one-image behavior; the two-image feature deliberately
+  requires a 1.3.0 APK to avoid silently omitting receipts. Web clients use their
+  manual SMS composer and must attach images manually. No server API change.
 
 ## Validation
 1. Build APK in GitHub Actions (Debug APK). Install it on a test phone.
 2. Verify map opens and pans, saved pins/color/grouping, selecting markers after pan,
    order changes, current location, long-press pin assignment, and address editing.
 3. Verify changing tabs or showing dialogs/camera hides the native view and it restores.
-4. Use a test shipment with your own number; upload a photo, verify completion persists,
-   then check text-only send result and photo composer independently. Test SMS
-   permission denied, bad/missing number and duplicate completion. Verify the
-   default SMS app receives the JPEG; confirm the recipient and body before sending.
-   Do not test with real customer numbers.
+4. Use a test shipment with your own number. Verify a completion without a
+   receipt opens one JPEG; with a receipt opens two JPEGs. Reopen a historical
+   proof, verify receipt lookup and both attachments. Verify invalid mobile
+   numbers, skip, and repeated button presses don't open/send unexpectedly.
 5. Verify a normal desktop/mobile browser still uses its original JS SDK and manual SMS.
