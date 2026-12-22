@@ -3,6 +3,8 @@ name: Build DDSM Android APK
 on:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -28,6 +30,8 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build Debug APK
+        env:
+          ORG_GRADLE_PROJECT_NAVER_MAP_KEY_ID: ${{ vars.NAVER_MAP_KEY_ID || 'wwowrt4n6u' }}
         run: gradle assembleDebug --no-daemon
 
       - name: Upload APK Artifact
@@ -37,3 +41,4 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
+

@@ -8,6 +8,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.graphics.Bitmap
+import android.location.Geocoder
+import android.widget.FrameLayout
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONArray
+import java.util.concurrent.Executors
 import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
@@ -46,6 +53,12 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var progressBar: ProgressBar
+    private lateinit var nativeMap: NativeMapController
+    private val geocoderPool = Executors.newFixedThreadPool(2)
+    private var pageGeneration = 0
+    private val smsPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        Toast.makeText(this, if (granted) "배송완료 자동 문자 사용 가능" else "문자 권한 미허용 · 직접 발송 가능", Toast.LENGTH_SHORT).show()
+    }
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var cameraPhotoUri: Uri? = null
@@ -116,6 +129,7 @@ class MainActivity : AppCompatActivity() {
             """.trimIndent()
 
             webView.post {
+                nativeMap.updateLocation(lat, lng)
                 webView.evaluateJavascript(js, null)
             }
         }
@@ -129,12 +143,13 @@ class MainActivity : AppCompatActivity() {
         webView = findViewById(R.id.webView)
         progressBar = findViewById(R.id.progressBar)
 
+        nativeMap = NativeMapController(webView, findViewById<FrameLayout>(R.id.nativeMapHost), savedInstanceState?.getBundle("nativeMap"))
         setupWebView()
         setupBackNavigation()
         requestRuntimePermissions()
 
         if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState)
+            if (webView.restoreState(savedInstanceState) == null) webView.loadUrl(TARGET_URL)
         } else {
             webView.loadUrl(TARGET_URL)
         }
@@ -142,6 +157,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        nativeMap.mapView.onStart()
         val filter = IntentFilter(GpsForegroundService.ACTION_GPS_UPDATE)
         ContextCompat.registerReceiver(
             this,
@@ -151,7 +167,18 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    override fun onResume() { super.onResume(); nativeMap.mapView.onResume() }
+    override fun onPause() { nativeMap.mapView.onPause(); super.onPause() }
+    override fun onLowMemory() { super.onLowMemory(); nativeMap.mapView.onLowMemory() }
+    override fun onDestroy() {
+        nativeMap.destroy()
+        geocoderPool.shutdownNow()
+        webView.destroy()
+        super.onDestroy()
+    }
+
     override fun onStop() {
+        nativeMap.mapView.onStop()
         super.onStop()
         try {
             unregisterReceiver(gpsReceiver)
@@ -162,6 +189,7 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         webView.saveState(outState)
+        val mapState = Bundle(); nativeMap.mapView.onSaveInstanceState(mapState); outState.putBundle("nativeMap", mapState)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -178,25 +206,75 @@ class MainActivity : AppCompatActivity() {
             allowContentAccess = true
             setGeolocationEnabled(true)
             mediaPlaybackRequiresUserGesture = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             cacheMode = WebSettings.LOAD_DEFAULT
             useWideViewPort = true
             loadWithOverviewMode = true
-            userAgentString = "$userAgentString DDSMAndroidApp/1.0"
+            userAgentString = "$userAgentString DDSMAndroidApp/1.1"
         }
 
         webView.addJavascriptInterface(WebAppInterface(), "DDSMAndroid")
+        // Sensitive native operations must never be exposed through addJavascriptInterface,
+        // which is also visible to embedded third-party frames.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(webView, "DDSMNative", setOf("https://llsshh.com")) {
+                _, message, origin, mainFrame, proxy ->
+                if (!mainFrame || (origin.scheme != "https" || origin.host != "llsshh.com" || origin.port !in listOf(-1,443)) || !trustedPage(webView.url)) return@addWebMessageListener
+                val raw = message.data ?: return@addWebMessageListener
+                if (raw.length > 2_000_000) return@addWebMessageListener
+                val req = try { JSONObject(raw) } catch (_: Exception) { return@addWebMessageListener }
+                val requestId = req.optString("requestId")
+                val generation = pageGeneration
+                fun respond(data: JSONObject) {
+                    if (generation != pageGeneration || isDestroyed) return
+                    try { proxy.postMessage(data.put("requestId", requestId).toString()) } catch (_: Exception) {}
+                }
+                when (req.optString("type")) {
+                    "smsPermission" -> {
+                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED)
+                            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
+                    }
+                    "smsSend" -> respond(JSONObject().put("status", DeliverySms.send(this,
+                        req.optString("date"), req.optString("waybill"), req.optString("phone"))))
+                    "geocode" -> {
+                        val query = req.optString("query").trim().take(250)
+                        if (query.length < 4) { respond(JSONObject().put("addresses", JSONArray())); return@addWebMessageListener }
+                        geocoderPool.execute {
+                            val results = JSONArray()
+                            try {
+                                @Suppress("DEPRECATION")
+                                val matches = Geocoder(this, Locale.KOREA).getFromLocationName(query, 5).orEmpty()
+                                for (address in matches) {
+                                    if (!address.hasLatitude() || !address.hasLongitude()) continue
+                                    val line = (0..address.maxAddressLineIndex).joinToString(" ") { address.getAddressLine(it).orEmpty() }
+                                    results.put(JSONObject().put("x", address.longitude).put("y", address.latitude)
+                                        .put("roadAddress", line).put("jibunAddress", line).put("buildingName", address.featureName.orEmpty()))
+                                }
+                            } catch (_: Exception) {}
+                            runOnUiThread { respond(JSONObject().put("addresses", results)) }
+                        }
+                    }
+                    else -> if (req.optString("type").startsWith("map")) nativeMap.handle(req, proxy)
+                }
+            }
+        }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                pageGeneration++
+                nativeMap.reset()
+                super.onPageStarted(view, url, favicon)
+            }
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
             ): Boolean {
+                if (request?.isForMainFrame == false) return false
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
 
                 if (scheme == "http" || scheme == "https") {
-                    if (uri.host?.endsWith("llsshh.com") == true) {
+                    if (trustedPage(uri.toString())) {
                         return false
                     }
                     openExternalUri(uri)
@@ -226,12 +304,12 @@ class MainActivity : AppCompatActivity() {
                 origin: String?,
                 callback: GeolocationPermissions.Callback?
             ) {
-                callback?.invoke(origin, true, false)
+                callback?.invoke(origin, origin?.let { Uri.parse(it).let { u -> u.scheme=="https" && u.host=="llsshh.com" && u.port in listOf(-1,443) } } == true, false)
             }
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 runOnUiThread {
-                    request?.grant(request.resources)
+                    if (request != null && request.origin.scheme == "https" && request.origin.host == "llsshh.com" && request.origin.port in listOf(-1,443)) request.grant(request.resources) else request?.deny()
                 }
             }
 
@@ -275,6 +353,12 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
         }
+    }
+
+    private fun trustedPage(url: String?): Boolean {
+        val uri = url?.let(Uri::parse) ?: return false
+        return uri.scheme == "https" && uri.host == "llsshh.com" &&
+            (uri.port == -1 || uri.port == 443) && (uri.path == "/ddsm" || uri.path?.startsWith("/ddsm/") == true)
     }
 
     private fun createCameraCaptureIntent(): Intent? {
@@ -342,6 +426,12 @@ class MainActivity : AppCompatActivity() {
             needed.add(Manifest.permission.POST_NOTIFICATIONS)
         }
 
+        val permissionPrefs = getSharedPreferences("app_permissions", MODE_PRIVATE)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED &&
+            !permissionPrefs.getBoolean("smsAsked", false)) {
+            needed.add(Manifest.permission.SEND_SMS)
+            permissionPrefs.edit().putBoolean("smsAsked", true).apply()
+        }
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())
         }
@@ -381,7 +471,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 val fallbackUrl = intent.getStringExtra("browser_fallback_url")
                 if (!fallbackUrl.isNullOrBlank()) {
-                    webView.loadUrl(fallbackUrl)
+                    if (trustedPage(fallbackUrl)) webView.loadUrl(fallbackUrl) else openExternalUri(Uri.parse(fallbackUrl))
                     true
                 } else {
                     val pkg = intent.`package`
@@ -461,3 +551,4 @@ class MainActivity : AppCompatActivity() {
         }
     }
 }
+
