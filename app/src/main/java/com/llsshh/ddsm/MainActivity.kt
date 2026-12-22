@@ -56,9 +56,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nativeMap: NativeMapController
     private val geocoderPool = Executors.newFixedThreadPool(2)
     private var pageGeneration = 0
-    private val smsPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        Toast.makeText(this, if (granted) "배송완료 문자 직접 발송 가능" else "문자 권한 미허용 · 직접 발송 가능", Toast.LENGTH_SHORT).show()
-    }
+
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var cameraPhotoUri: Uri? = null
@@ -230,17 +228,12 @@ class MainActivity : AppCompatActivity() {
                     try { proxy.postMessage(data.put("requestId", requestId).toString()) } catch (_: Exception) {}
                 }
                 when (req.optString("type")) {
-                    "smsPermission" -> {
-                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED)
-                            smsPermissionLauncher.launch(Manifest.permission.SEND_SMS)
-                    }
-                    "smsCapabilities" -> respond(JSONObject().put("compose", true).put("sendStatus", true))
-                    "smsSend" -> respond(JSONObject().put("status", DeliverySms.send(this,
-                        req.optString("date"), req.optString("waybill"), req.optString("phone"))))
-                    "smsStatus" -> respond(JSONObject().put("status", DeliverySms.status(this,
-                        req.optString("date"), req.optString("waybill"))))
+                    // Old web pages may still call direct SMS; never send from 1.3.
+                    "smsPermission", "smsSend" -> respond(JSONObject().put("status", "permission"))
+                    "smsCapabilities" -> respond(JSONObject().put("compose", true).put("multiPhoto", true).put("sendStatus", false))
+                    "smsStatus" -> respond(JSONObject().put("status", "unsupported"))
                     "smsCompose" -> respond(JSONObject().put("status", DeliveryMessageComposer.open(this,
-                        req.optString("phone"), req.optString("body"), req.optString("photo"))))
+                        req.optString("phone"), req.optString("body"), req.optString("photo"), req.optString("receipt"))))
                     "geocode" -> {
                         val query = req.optString("query").trim().take(250)
                         if (query.length < 4) { respond(JSONObject().put("addresses", JSONArray())); return@addWebMessageListener }
@@ -431,12 +424,6 @@ class MainActivity : AppCompatActivity() {
             needed.add(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        val permissionPrefs = getSharedPreferences("app_permissions", MODE_PRIVATE)
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED &&
-            !permissionPrefs.getBoolean("smsAsked", false)) {
-            needed.add(Manifest.permission.SEND_SMS)
-            permissionPrefs.edit().putBoolean("smsAsked", true).apply()
-        }
         if (needed.isNotEmpty()) {
             permissionLauncher.launch(needed.toTypedArray())
         }
