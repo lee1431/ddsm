@@ -21,7 +21,9 @@ keep the existing browser map and manual SMS behavior. No server API change is r
 
 ## One-button photo MMS
 - Saving delivery proof never sends a message. The driver decides per delivery.
-  The web validates one 010 mobile number before opening the composer.
+  The web validates one 010 mobile or 050 forwarding number before opening the composer.
+  050 forwarding services may not support SMS/MMS; verify delivery in the SMS app.
+  050 composition requires Android 1.4.1 or later.
 - The completion dialog has one action to open the default SMS/MMS app, plus a
   close action. The delivery photo is attached; an optional receipt is included
   as a second image. Existing completion evidence can also be reopened from the

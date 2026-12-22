@@ -18,7 +18,7 @@ internal object DeliveryMessageComposer {
     private const val PHOTO_LIFETIME_MS = 24L * 60 * 60 * 1000
 
     fun open(context: Context, phone: String, body: String, photoBase64: String, receiptBase64: String = ""): String {
-        if (!phone.matches(Regex("010\\d{8}")) || body.isBlank() || body.length > MAX_BODY)
+        if (!phone.matches(Regex("(?:010\\d{8}|050\\d{8,9})")) || body.isBlank() || body.length > MAX_BODY)
             return "invalid"
 
         val smsPackage = try { Telephony.Sms.getDefaultSmsPackage(context) } catch (_: Exception) { null }

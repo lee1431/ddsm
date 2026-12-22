@@ -230,7 +230,7 @@ class MainActivity : AppCompatActivity() {
                 when (req.optString("type")) {
                     // Old web pages may still call direct SMS; never send from 1.3.
                     "smsPermission", "smsSend" -> respond(JSONObject().put("status", "permission"))
-                    "smsCapabilities" -> respond(JSONObject().put("compose", true).put("multiPhoto", true).put("sendStatus", false))
+                    "smsCapabilities" -> respond(JSONObject().put("compose", true).put("multiPhoto", true).put("safeNumber", true).put("sendStatus", false))
                     "smsStatus" -> respond(JSONObject().put("status", "unsupported"))
                     "smsCompose" -> respond(JSONObject().put("status", DeliveryMessageComposer.open(this,
                         req.optString("phone"), req.optString("body"), req.optString("photo"), req.optString("receipt"))))
