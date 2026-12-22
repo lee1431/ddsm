@@ -3,6 +3,7 @@ package com.llsshh.ddsm
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -60,6 +61,7 @@ class MainActivity : AppCompatActivity() {
 
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var cameraPhotoUri: Uri? = null
+    private var cameraPhotoFile: File? = null
     private var lastBackPressedTime = 0L
 
     private val permissionLauncher = registerForActivityResult(
@@ -77,24 +79,29 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val callback = filePathCallback
         filePathCallback = null
-        if (callback == null) return@registerForActivityResult
+        val photoUri = cameraPhotoUri
+        val photoFile = cameraPhotoFile
+        cameraPhotoUri = null
+        cameraPhotoFile = null
 
-        if (result.resultCode == RESULT_OK) {
+        val uris = if (result.resultCode != RESULT_OK) null else {
             val data = result.data
-            val uris = when {
-                data?.clipData != null -> {
-                    val count = data.clipData!!.itemCount
-                    Array(count) { i -> data.clipData!!.getItemAt(i).uri }
-                }
+            when {
+                photoUri != null -> if (photoFile?.length()?.let { it > 0 } == true) arrayOf(photoUri) else null
+                data?.clipData != null -> Array(data.clipData!!.itemCount) { i -> data.clipData!!.getItemAt(i).uri }
                 data?.data != null -> arrayOf(data.data!!)
-                cameraPhotoUri != null -> arrayOf(cameraPhotoUri!!)
                 else -> null
             }
-            callback.onReceiveValue(uris)
-        } else {
-            callback.onReceiveValue(null)
         }
-        cameraPhotoUri = null
+        if (uris == null || callback == null) photoFile?.delete()
+        callback?.onReceiveValue(uris)
+    }
+
+    private val cameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && filePathCallback != null) launchCamera()
+        else cancelFileChooser("카메라 권한을 허용해 주세요.")
     }
 
     private val gpsReceiver = object : BroadcastReceiver() {
@@ -232,6 +239,15 @@ class MainActivity : AppCompatActivity() {
                     "smsPermission", "smsSend" -> respond(JSONObject().put("status", "permission"))
                     "smsCapabilities" -> respond(JSONObject().put("compose", true).put("multiPhoto", true).put("safeNumber", true).put("sendStatus", false))
                     "smsStatus" -> respond(JSONObject().put("status", "unsupported"))
+                    "photoCapabilities" -> respond(JSONObject().put("save", true))
+                    "photoSave" -> {
+                        val filename = req.optString("filename")
+                        val encoded = req.optString("photo")
+                        geocoderPool.execute {
+                            val status = DeliveryPhotoStore.save(applicationContext, filename, encoded)
+                            runOnUiThread { respond(JSONObject().put("status", status)) }
+                        }
+                    }
                     "smsCompose" -> respond(JSONObject().put("status", DeliveryMessageComposer.open(this,
                         req.optString("phone"), req.optString("body"), req.optString("photo"), req.optString("receipt"))))
                     "geocode" -> {
@@ -318,35 +334,27 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 this@MainActivity.filePathCallback?.onReceiveValue(null)
                 this@MainActivity.filePathCallback = filePathCallback
+                if (filePathCallback == null) return false
 
-                val acceptTypes = fileChooserParams?.acceptTypes ?: emptyArray()
-                val isImage = acceptTypes.isEmpty() || acceptTypes.any { it.contains("image") || it == "*/*" }
-
-                val cameraIntent = if (isImage && hasCameraPermission()) {
-                    createCameraCaptureIntent()
-                } else {
-                    null
+                val acceptTypes = fileChooserParams?.acceptTypes.orEmpty()
+                val isImage = acceptTypes.any { it.startsWith("image/") }
+                // The web page has separate camera (capture=environment) and upload inputs.
+                // Never put the camera behind a chooser for an explicit capture request.
+                if (isImage && fileChooserParams?.isCaptureEnabled == true && trustedPage(webView?.url)) {
+                    if (hasCameraPermission()) launchCamera()
+                    else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    return true
                 }
 
                 val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
-                    type = if (isImage) "image/*" else "*/*"
+                    type = if (isImage) "image/*" else acceptTypes.singleOrNull()?.takeIf { it.contains("/") } ?: "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
                 }
-
-                val chooser = Intent(Intent.ACTION_CHOOSER).apply {
-                    putExtra(Intent.EXTRA_INTENT, contentIntent)
-                    putExtra(Intent.EXTRA_TITLE, "사진 촬영 또는 파일 선택")
-                    if (cameraIntent != null) {
-                        putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cameraIntent))
-                    }
-                }
-
                 try {
-                    fileChooserLauncher.launch(chooser)
+                    fileChooserLauncher.launch(Intent.createChooser(contentIntent, "파일 선택"))
                 } catch (_: Exception) {
-                    this@MainActivity.filePathCallback?.onReceiveValue(null)
-                    this@MainActivity.filePathCallback = null
-                    return false
+                    cancelFileChooser("파일 선택 앱을 열 수 없습니다.")
                 }
                 return true
             }
@@ -359,22 +367,38 @@ class MainActivity : AppCompatActivity() {
             (uri.port == -1 || uri.port == 443) && (uri.path == "/ddsm" || uri.path?.startsWith("/ddsm/") == true)
     }
 
-    private fun createCameraCaptureIntent(): Intent? {
-        return try {
+    private fun cancelFileChooser(message: String) {
+        val callback = filePathCallback
+        filePathCallback = null
+        cameraPhotoFile?.delete()
+        cameraPhotoFile = null
+        cameraPhotoUri = null
+        callback?.onReceiveValue(null)
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun launchCamera() {
+        if (!trustedPage(webView.url)) {
+            cancelFileChooser("배송 페이지에서 카메라를 실행해 주세요.")
+            return
+        }
+        try {
+            // Clean up old captures without removing files the WebView may still be reading.
+            cacheDir.listFiles()?.filter { it.name.startsWith("DDSM_") && it.extension == "jpg" &&
+                System.currentTimeMillis() - it.lastModified() > 24L * 60 * 60 * 1000 }?.forEach { it.delete() }
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val photoFile = File.createTempFile("DDSM_${timestamp}_", ".jpg", cacheDir)
-            val uri = FileProvider.getUriForFile(
-                this,
-                "${applicationContext.packageName}.fileprovider",
-                photoFile
-            )
+            cameraPhotoFile = photoFile
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", photoFile)
             cameraPhotoUri = uri
-            Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
                 putExtra(MediaStore.EXTRA_OUTPUT, uri)
-                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                clipData = ClipData.newRawUri("배송 사진", uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            fileChooserLauncher.launch(intent)
         } catch (_: Exception) {
-            null
+            cancelFileChooser("카메라를 열 수 없습니다.")
         }
     }
 
@@ -415,6 +439,11 @@ class MainActivity : AppCompatActivity() {
             != PackageManager.PERMISSION_GRANTED
         ) {
             needed.add(Manifest.permission.CAMERA)
+        }
+
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
